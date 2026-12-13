@@ -1,0 +1,25 @@
+name: iPad-App bauen
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Projekt erzeugen
+        run: brew install xcodegen && xcodegen generate
+      - name: Ohne Signatur bauen
+        run: |
+          xcodebuild -project PianoAI.xcodeproj -scheme PianoAI -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: IPA packen
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/PianoAI.app Payload/
+          zip -r PianoAI.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PianoAI-ipa
+          path: PianoAI.ipa
