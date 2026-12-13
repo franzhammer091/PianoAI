@@ -1,22 +1,32 @@
-name: PianoAI
-options:
-  bundleIdPrefix: de.pianoai
-targets:
-  PianoAI:
-    type: application
-    platform: iOS
-    deploymentTarget: "18.0"
-    sources: [Sources]
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: de.pianoai.app
-        TARGETED_DEVICE_FAMILY: "2"
-        SWIFT_VERSION: "5.0"
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: Piano AI
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
-        MARKETING_VERSION: "0.3"
-        INFOPLIST_KEY_UIFileSharingEnabled: YES
-        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
-        CURRENT_PROJECT_VERSION: "1"
+name: iPad-App bauen
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Klavieraufnahmen laden
+        run: |
+          curl -sSfL -o piano.zip https://github.com/freepats/upright-piano-KW/releases/download/v1.0.0/UprightPianoKW-20220221.zip
+          echo "3d602dcff94bcf9fb9b2d78df8c689814c895fd2776ee104a95b73c44bdc7e18  piano.zip" | shasum -a 256 -c
+          unzip -q piano.zip -d piano
+          mkdir -p Sources/Samples
+          cp piano/samples/*vH.flac Sources/Samples/
+      - name: Projekt erzeugen
+        run: brew install xcodegen && xcodegen generate
+      - name: Ohne Signatur bauen
+        run: |
+          xcodebuild -project PianoAI.xcodeproj -scheme PianoAI -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: IPA packen
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/PianoAI.app Payload/
+          zip -r PianoAI.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PianoAI-ipa
+          path: PianoAI.ipa
