@@ -1,5 +1,7 @@
 import SwiftUI
 import Security
+import VisionKit
+import AVFoundation
 import UniformTypeIdentifiers
 
 /// Der GitHub-Schlüssel liegt im Schlüsselbund des iPads.
@@ -27,6 +29,7 @@ struct ScanView: View {
     @AppStorage("jobs") private var jobs: String = ""   // Zeilen: Auftrag|Name
     @State private var token: String = Secret.load()
     @State private var tempo: String = "80"
+    @State private var scanning = false
     @State private var picking = false
     @State private var status: String = ""
     private let timer = Timer.publish(every: 20, on: .main, in: .common).autoconnect()
@@ -39,6 +42,14 @@ struct ScanView: View {
             }
             Section("Neue Noten") {
                 HStack { Text("Tempo laut Notenblatt"); TextField("80", text: $tempo).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
+                Button {
+                    Task { await openCamera() }
+                } label: {
+                    Label("Noten mit Kamera scannen", systemImage: "doc.viewfinder")
+                }
+                .disabled(owner.isEmpty || token.isEmpty)
+                Text("Du kannst mehrere Seiten aufnehmen. Beim Speichern wird die PDF in deiner Bibliothek abgelegt und an dein GitHub-Repository PianoScan gesendet.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Button("PDF wählen und einlesen") { picking = true }.disabled(owner.isEmpty || token.isEmpty)
             }
             Section("Status") {
@@ -48,6 +59,20 @@ struct ScanView: View {
                 }
             }
         }
+        .fullScreenCover(isPresented: $scanning) {
+            SheetScanner { result in
+                scanning = false
+                switch result {
+                case .success(let url):
+                    Task { await upload(url) }
+                case .failure(let error):
+                    status = "Scan fehlgeschlagen: " + error.localizedDescription
+                case nil:
+                    status = "Scan abgebrochen."
+                }
+            }
+            .ignoresSafeArea()
+        }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.pdf]) { result in
             if case .success(let url) = result {
                 Store.add(url)
@@ -56,6 +81,19 @@ struct ScanView: View {
         }
         .onReceive(timer) { _ in Task { await check() } }
         .onAppear { Task { await check() } }
+    }
+
+    @MainActor
+    private func openCamera() async {
+        guard VNDocumentCameraViewController.isSupported else {
+            status = "Dieses Gerät unterstützt den Dokumentenscanner nicht."
+            return
+        }
+        guard await AVCaptureDevice.requestAccess(for: .video) else {
+            status = "Bitte erlaube den Kamerazugriff in den Einstellungen unter Apps → Piano AI → Kamera."
+            return
+        }
+        scanning = true
     }
 
     private func request(_ path: String) -> URLRequest {
