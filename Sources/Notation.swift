@@ -57,19 +57,6 @@ struct Staves: UIViewRepresentable {
     }
 }
 
-struct PaperLayout {
-    let rows, span: Int
-    let height, gap: CGFloat
-    var duration: Double { Double(rows * span) }
-
-    init(_ size: CGSize, _ mode: DisplayMode) {
-        rows = mode == .two ? 2 : mode == .five ? 5 : max(6, Int(size.height / 134))
-        height = size.height / CGFloat(rows)
-        gap = min(height / 21, size.width / 60, 17)
-        span = min(16, max(4, Int(size.width / max(1, gap * 28)) * 4))
-    }
-}
-
 final class MusicPaper: UIView {
     var music: Timeline?
     var beat = 0.0
@@ -85,12 +72,12 @@ final class MusicPaper: UIView {
         _ = Self.register
         UIColor(red: 0.99, green: 0.985, blue: 0.96, alpha: 1).setFill()
         c.fill(bounds)
-        let layout = PaperLayout(bounds.size, mode)
-        let rows = layout.rows, span = layout.span
-        let height = layout.height, gap = layout.gap
-        let first = Int(beat) / (rows * span) * rows * span
+        let window = MeasureWindow(music, beat, mode.count)
+        let rows = mode == .page ? 6 : 1
+        let perRow = mode.count / rows
+        let height = bounds.height / CGFloat(rows)
+        let gap = min(height / 22, bounds.width / CGFloat(14 + perRow * 24), 22)
         let left = gap * 6
-        let scale = (bounds.width - left - 18) / CGFloat(span)
         let ink = UIColor(white: 0.13, alpha: 1)
         let font = UIFont(name: "Bravura", size: gap * 4) ?? .systemFont(ofSize: gap * 4)
         func glyph(_ text: String, _ x: CGFloat, _ y: CGFloat, _ color: UIColor) {
@@ -105,9 +92,11 @@ final class MusicPaper: UIView {
             c.strokePath()
         }
         for row in 0..<rows {
-            let from = Double(first + row * span)
-            if from >= music.length { break }
-            let until = from + Double(span)
+            let index = window.index + row * perRow
+            if index >= music.bars.count { break }
+            let from = music.bars[index]
+            let until = window.boundaries[min(index + perRow, music.bars.count)]
+            let scale = (bounds.width - left - 18) / CGFloat(until - from)
             let top = height * (CGFloat(row) + 0.5) - 6.5 * gap
             let bottom = top + 13 * gap
             func xpos(_ time: Double) -> CGFloat { left + CGFloat(time - from) * scale }
@@ -123,7 +112,7 @@ final class MusicPaper: UIView {
             line(10, top, 10, bottom, ink)
             glyph("\u{E050}", 13, top + 3 * gap, ink)
             glyph("\u{E062}", 13, bottom - 3 * gap, ink)
-            let bars = music.bars.isEmpty ? Array(stride(from: from, to: until, by: 4.0)) : music.bars
+            let bars = music.bars
             for t in bars where t >= from && t < until {
                 let x = xpos(t) - gap
                 line(x, top, x, bottom, ink.withAlphaComponent(0.5))
@@ -161,7 +150,7 @@ final class MusicPaper: UIView {
                     let sy = y + (up ? -3.2 : 3.2) * gap
                     line(sx, y, sx, sy, color, max(0.8, gap * 0.12))
                     if duration < 0.95 {
-                        let flag = duration < 0.47 ? (up ? "\u{E242}" : "\u{E243}") : (up ? "\u{E240}" : "\u{E241}")
+                        let flag = duration < 0.23 ? (up ? "\u{E244}" : "\u{E245}") : duration < 0.47 ? (up ? "\u{E242}" : "\u{E243}") : (up ? "\u{E240}" : "\u{E241}")
                         glyph(flag, sx, sy, color)
                     }
                 }

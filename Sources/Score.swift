@@ -4,6 +4,8 @@ struct Note: Codable {
     let pitch: Int
     let start: String
     let duration: String
+    var id: String? = nil
+    var measure: Int? = nil
     var hand: String? = nil
     var begin: Double { Note.value(start) }
     var end: Double { Note.value(start) + Note.value(duration) }
@@ -18,6 +20,7 @@ struct Note: Codable {
 struct Score: Codable {
     let tempo_bpm: Double
     let notes: [Note]
+    var meters: [Meter]? = nil
     var tempos: [Tempo]? = nil
     var measure_starts: [String]? = nil
 }

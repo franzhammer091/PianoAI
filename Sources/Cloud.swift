@@ -25,53 +25,43 @@ enum Secret {
 }
 
 struct ScanView: View {
-    @AppStorage("owner") private var owner: String = ""
-    @AppStorage("jobs") private var jobs: String = ""   // Zeilen: Auftrag|Name
-    @State private var token: String = Secret.load()
-    @State private var tempo: String = "80"
-    @State private var connectionOpen = Secret.load().isEmpty
+    @EnvironmentObject private var cloud: ScanService
+    @Environment(\.dismiss) private var dismiss
+    @State private var tempo = "80"
     @State private var scanning = false
     @State private var picking = false
-    @State private var status: String = ""
-    private let timer = Timer.publish(every: 20, on: .main, in: .common).autoconnect()
+    @State private var status = ""
 
     var body: some View {
-        Form {
-            Section {
-                DisclosureGroup("GitHub-Verbindung", isExpanded: $connectionOpen) {
-                    TextField("GitHub-Benutzername", text: $owner).autocorrectionDisabled().textInputAutocapitalization(.never)
-                    SecureField("Schlüssel (Token)", text: $token).onChange(of: token) { Secret.save(token) }
-                }
-                if owner.isEmpty || token.isEmpty {
-                    Label("Verbinde zuerst dein PianoScan-Repository.", systemImage: "link")
+        NavigationStack {
+            Form {
+                Section("Neue Noten") {
+                    HStack { Text("Tempo laut Notenblatt"); TextField("80", text: $tempo).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
+                    Button {
+                        Task { await openCamera() }
+                    } label: {
+                        Label("Noten mit Kamera scannen", systemImage: "doc.viewfinder")
+                    }
+                    .disabled(!cloud.connected)
+                    Text("Du kannst mehrere Seiten aufnehmen. Beim Speichern wird die PDF in deiner Bibliothek abgelegt und an dein GitHub-Repository PianoScan gesendet.")
                         .font(.footnote).foregroundStyle(.secondary)
+                    Button("PDF wählen und einlesen", systemImage: "doc.badge.plus") { picking = true }.disabled(!cloud.connected)
                 }
-            }
-            Section("Neue Noten") {
-                HStack { Text("Tempo laut Notenblatt"); TextField("80", text: $tempo).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
-                Button {
-                    Task { await openCamera() }
-                } label: {
-                    Label("Noten mit Kamera scannen", systemImage: "doc.viewfinder")
+                if !cloud.connected {
+                    Text("Richte zuerst die GitHub-Verbindung unter Einstellungen ein.")
                 }
-                .disabled(owner.isEmpty || token.isEmpty)
-                Text("Du kannst mehrere Seiten aufnehmen. Beim Speichern wird die PDF in deiner Bibliothek abgelegt und an dein GitHub-Repository PianoScan gesendet.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                Button("PDF wählen und einlesen", systemImage: "doc.badge.plus") { picking = true }.disabled(owner.isEmpty || token.isEmpty)
+                if !status.isEmpty { Text(status).foregroundStyle(.red) }
             }
-            Section("Status") {
-                Label(status.isEmpty ? "Bereit." : status, systemImage: jobs.isEmpty ? "info.circle" : "clock")
-                ForEach(jobs.split(separator: "\n").map(String.init), id: \.self) { line in
-                    Label(String(line.split(separator: "|").last ?? ""), systemImage: "hourglass")
-                }
-            }
+            .navigationTitle("Noten einlesen")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Schließen") { dismiss() } }
         }
         .fullScreenCover(isPresented: $scanning) {
             SheetScanner { result in
                 scanning = false
                 switch result {
                 case .success(let url):
-                    Task { await upload(url) }
+                    submit(url)
                 case .failure(let error):
                     status = "Scan fehlgeschlagen: " + error.localizedDescription
                 case nil:
@@ -82,12 +72,16 @@ struct ScanView: View {
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.pdf]) { result in
             if case .success(let url) = result {
-                Store.add(url)
-                Task { await upload(url) }
+                do { try Store.importFile(url) } catch { status = error.localizedDescription; return }
+                submit(url)
             }
         }
-        .onReceive(timer) { _ in Task { await check() } }
-        .onAppear { Task { await check() } }
+    }
+
+    private func submit(_ url: URL) {
+        let bpm = max(1, min(400, Int(tempo) ?? 80))
+        dismiss()
+        Task { await cloud.upload(url, bpm: bpm) }
     }
 
     @MainActor
@@ -103,6 +97,36 @@ struct ScanView: View {
         scanning = true
     }
 
+}
+
+@MainActor
+final class ScanService: ObservableObject {
+    @Published var owner = UserDefaults.standard.string(forKey: "owner") ?? "" {
+        didSet { UserDefaults.standard.set(owner, forKey: "owner") }
+    }
+    @Published var token = Secret.load() {
+        didSet { Secret.save(token) }
+    }
+    @Published private(set) var jobs = UserDefaults.standard.string(forKey: "jobs") ?? "" {
+        didSet { UserDefaults.standard.set(jobs, forKey: "jobs") }
+    }
+    @Published private(set) var status = "Bereit."
+    @Published private(set) var uploading = [String: String]()
+    @Published private(set) var revision = 0
+    private var checking = false
+
+    var connected: Bool {
+        owner.range(of: "^[A-Za-z0-9-]{1,39}$", options: .regularExpression) != nil && !token.isEmpty
+    }
+    var pending: [String] {
+        jobs.split(separator: "\n").map { String($0.split(separator: "|", maxSplits: 1).last ?? "") }
+    }
+    var banner: String? {
+        if let name = uploading.values.first { return "Hochladen · " + name }
+        guard let name = pending.first else { return nil }
+        return pending.count == 1 ? "Noten werden erkannt · " + name : "\(pending.count) Stücke werden eingelesen"
+    }
+
     private func request(_ path: String) -> URLRequest {
         let safe: String = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
         var r = URLRequest(url: URL(string: "https://api.github.com/repos/\(owner)/PianoScan/contents/\(safe)")!)
@@ -112,14 +136,18 @@ struct ScanView: View {
         return r
     }
 
-    private func upload(_ url: URL) async {
+    func upload(_ url: URL, bpm: Int) async {
+        guard connected else { status = "GitHub-Verbindung prüfen."; return }
+        revision += 1
         let name: String = url.deletingPathExtension().lastPathComponent
         guard let data = try? Data(contentsOf: Store.folder.appendingPathComponent(url.lastPathComponent)) else {
             status = "PDF konnte nicht gelesen werden."
             return
         }
-        let job: String = String(Int(Date().timeIntervalSince1970))
-        var r = request("in/\(job)__\(Int(tempo) ?? 80)__\(name).pdf")
+        let job = UUID().uuidString
+        uploading[job] = name
+        defer { uploading[job] = nil }
+        var r = request("in/\(job)__\(bpm)__\(name).pdf")
         r.httpMethod = "PUT"
         r.httpBody = try? JSONSerialization.data(withJSONObject: ["message": "Neue Noten", "content": data.base64EncodedString()])
         status = "Wird hochgeladen ..."
@@ -132,12 +160,23 @@ struct ScanView: View {
         }
     }
 
-    private func check() async {
+    func check() async {
+        guard connected, !checking else { return }
+        checking = true
+        defer { checking = false }
         for line in jobs.split(separator: "\n").map(String.init) {
             let parts: [String] = line.split(separator: "|", maxSplits: 1).map(String.init)
+            guard connected else { return }
             if parts.count != 2 { continue }
             if let data = await fetch("out/\(parts[0]).score.json") {
-                try? data.write(to: Store.folder.appendingPathComponent(parts[1] + ".score.json"))
+                do {
+                    _ = try JSONDecoder().decode(Score.self, from: data)
+                    try data.write(to: Store.folder.appendingPathComponent(parts[1] + ".score.json"), options: .atomic)
+                    revision += 1
+                } catch {
+                    status = "Speichern fehlgeschlagen: " + error.localizedDescription
+                    continue
+                }
                 status = "\(parts[1]) ist fertig und in der Bibliothek."
                 remove(line)
             } else if await fetch("out/\(parts[0]).err") != nil {
@@ -148,6 +187,7 @@ struct ScanView: View {
     }
 
     private func fetch(_ path: String) async -> Data? {
+        guard connected else { return nil }
         guard let (data, response) = try? await URLSession.shared.data(for: request(path)) else { return nil }
         return (response as? HTTPURLResponse)?.statusCode == 200 ? data : nil
     }

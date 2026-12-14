@@ -1,20 +1,21 @@
 import SwiftUI
 
 enum DisplayMode: String, CaseIterable, Identifiable {
-    case roll = "Fallende Noten", two = "2 Zeilen", five = "5 Zeilen", page = "Ganze Seite", pdf = "Original"
+    case roll = "Fallende Noten", two = "2 Takte", five = "5 Takte", page = "Ganze Seite"
     var id: String { rawValue }
+    var count: Int { self == .two ? 2 : self == .five ? 5 : 18 }
     var icon: String {
         switch self {
         case .roll: return "pianokeys"
         case .two: return "rectangle.split.1x2"
         case .five: return "text.justify"
         case .page: return "music.note.list"
-        case .pdf: return "doc.richtext"
         }
     }
 }
 
 struct ContentView: View {
+    @StateObject private var cloud = ScanService()
     @StateObject private var midi = Midi()
     @AppStorage("light") private var light = false
     @AppStorage("mint") private var mint = false
@@ -23,12 +24,28 @@ struct ContentView: View {
         TabView {
             LibraryView(midi: midi)
                 .tabItem { Label("Bibliothek", systemImage: "books.vertical") }
-            NavigationStack { ScanView().navigationTitle("Noten einlesen") }
-                .tabItem { Label("Einlesen", systemImage: "doc.viewfinder") }
             FreePlayView(midi: midi)
                 .tabItem { Label("Klavier", systemImage: "pianokeys") }
             Preferences(midi: midi)
                 .tabItem { Label("Einstellungen", systemImage: "gearshape") }
+        }
+        .environmentObject(cloud)
+        .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
+            if let message = cloud.banner {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(message).font(.subheadline.weight(.medium)).lineLimit(1)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 9)
+                .background(.regularMaterial, in: Capsule())
+                .padding(.leading, 14)
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                await cloud.check()
+                try? await Task.sleep(for: .seconds(15))
+            }
         }
         .tint(mint ? .teal : .indigo)
         .preferredColorScheme(light ? .light : .dark)
@@ -36,6 +53,7 @@ struct ContentView: View {
 }
 
 struct Preferences: View {
+    @EnvironmentObject private var cloud: ScanService
     @ObservedObject var midi: Midi
     @AppStorage("light") private var light = false
     @AppStorage("mint") private var mint = false
@@ -65,10 +83,21 @@ struct Preferences: View {
                     Label(midi.devices.joined(separator: ", ").isEmpty ? "Kein MIDI-Gerät verbunden" :
                             midi.devices.joined(separator: ", "), systemImage: "cable.connector")
                 }
+                Section("GitHub · PianoScan") {
+                    TextField("GitHub-Benutzername", text: $cloud.owner)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    SecureField("Schlüssel (Token)", text: $cloud.token)
+                }
                 Section("Piano AI · 1.0") {
-                    Text("MIDI-Dateien bleiben auf diesem iPad. Für die Erkennung werden Scans und PDFs aus „Einlesen“ an dein PianoScan-Repository gesendet.")
+                    Text("MIDI-Dateien bleiben auf diesem iPad. Für die Erkennung werden Scans und PDFs aus „Noten einlesen“ an dein PianoScan-Repository gesendet.")
                     Text("Notenschrift Bravura · Steinberg Media Technologies · SIL Open Font License 1.1")
                         .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Status") {
+                    Text(cloud.status)
+                    ForEach(Array(cloud.pending.enumerated()), id: \.offset) { entry in
+                        Label(entry.element, systemImage: "clock")
+                    }
                 }
             }
             .navigationTitle("Einstellungen")

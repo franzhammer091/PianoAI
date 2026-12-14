@@ -32,3 +32,14 @@ for path in CommandLine.arguments.dropFirst() {
     precondition(!result.tones.isEmpty && result.length > 0)
     print(path, result.tones.count, "notes")
 }
+
+let long = Note(pitch: 60, start: "0", duration: "17")
+let pickup = Timeline(Score(tempo_bpm: 90, notes: [long], measure_starts: ["0","1","4","7","10","13","16"]))
+let two = MeasureWindow(pickup, 3.9, 2)
+precondition(two.start == 0 && two.end == 4 && two.adjacent(true) == 4)
+let five = MeasureWindow(pickup, 13, 5)
+precondition(five.start == 13 && five.end == 17 && five.adjacent(false) == 0)
+var waltz = MIDIFile(Data(single + track([0,255,88,4,3,2,24,8,0,144,60,90,134,0,128,60,0])))
+let waltzScore = try waltz.decode()
+precondition(Timeline(waltzScore).bars == [0,3,6])
+print("Pickup, partial page and MIDI 3/4 checks passed")

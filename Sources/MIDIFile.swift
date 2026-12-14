@@ -1,5 +1,10 @@
 import Foundation
 
+struct Meter: Codable {
+    let beat: Double
+    let length: Double
+}
+
 struct Tempo: Codable {
     let beat: Double
     let bpm: Double
@@ -51,6 +56,7 @@ struct MIDIFile {
         let format = try read(2), tracks = try read(2), division = try read(2)
         guard format <= 1, (1...32767).contains(division) else { throw Failure.unsupported }
         var notes = [Note]()
+        var meters = [Meter(beat: 0, length: 4)]
         var tempos = [Tempo(beat: 0, bpm: 120)]
         for _ in 0..<tracks {
             limit = bytes.count
@@ -73,7 +79,13 @@ struct MIDIFile {
                     let type = status == 255 ? try read() : -1
                     let size = try variable()
                     guard cursor + size <= limit else { throw Failure.invalid }
-                    if type == 81 && size == 3 {
+                    if type == 88 && size == 4 {
+                        let numerator = try read(), power = try read()
+                        _ = try read(2)
+                        guard numerator > 0, power <= 7 else { throw Failure.invalid }
+                        meters.append(Meter(beat: Double(tick) / Double(division),
+                                            length: Double(numerator * 4) / Double(1 << power)))
+                    } else if type == 81 && size == 3 {
                         let micros = try read(3)
                         guard micros > 0 else { throw Failure.invalid }
                         tempos.append(Tempo(beat: Double(tick) / Double(division), bpm: 60_000_000 / Double(micros)))
@@ -98,7 +110,7 @@ struct MIDIFile {
         guard !notes.isEmpty else { throw Failure.empty }
         tempos.sort { $0.beat < $1.beat }
         return Score(tempo_bpm: tempos.last(where: { $0.beat == 0 })?.bpm ?? 120,
-                     notes: notes, tempos: tempos)
+                     notes: notes, meters: meters, tempos: tempos)
     }
 }
 
@@ -114,6 +126,7 @@ struct Timeline {
     let low, high: Int
     let tempos: [Tempo]
     let bars: [Double]
+    let pageStarts: [Int: Int]
 
     init(_ score: Score) {
         let events: [Tone] = score.notes.compactMap { note in
@@ -127,7 +140,28 @@ struct Timeline {
         low = min(48, (events.map(\.pitch).min() ?? 48) / 12 * 12)
         high = max(83, (events.map(\.pitch).max() ?? 83) / 12 * 12 + 11)
         tempos = [Tempo(beat: 0, bpm: score.tempo_bpm)] + (score.tempos ?? [])
-        bars = score.measure_starts?.map(Note.value) ?? []
+        let end = length
+        var starts = (score.measure_starts ?? []).map(Note.value).filter { $0 >= 0 && $0 < end }
+        if starts.isEmpty {
+            let meters = (score.meters ?? []).sorted { $0.beat < $1.beat }
+            var beat = 0.0, size = 4.0, i = 0
+            while beat < end {
+                while i < meters.count && meters[i].beat <= beat {
+                    size = max(0.125, meters[i].length)
+                    i += 1
+                }
+                starts.append(beat)
+                beat = min(beat + size, i < meters.count ? meters[i].beat : end)
+            }
+        }
+        bars = Array(Set(starts + [0])).sorted()
+        var pages = [Int: Int]()
+        for note in score.notes {
+            guard let id = note.id, id.first == "s", let number = note.measure,
+                  let page = Int(id.dropFirst().prefix(while: { $0.isNumber })) else { continue }
+            pages[page] = min(pages[page] ?? Int.max, number - 1)
+        }
+        pageStarts = pages
     }
 
     func advance(_ beat: Double, seconds: Double) -> Double {

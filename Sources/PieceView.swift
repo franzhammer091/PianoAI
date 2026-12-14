@@ -7,6 +7,8 @@ struct PDFPages: UIViewRepresentable {
     func makeUIView(context: Context) -> PDFView {
         let view = PDFView()
         view.document = PDFDocument(url: url)
+        view.displayMode = .singlePageContinuous
+        view.displayDirection = .vertical
         view.autoScales = true
         return view
     }
@@ -22,6 +24,8 @@ struct PieceView: View {
     @AppStorage("keys") private var showKeys = true
     @AppStorage("sound") private var sound = true
     @State private var mode = DisplayMode.page
+    @State private var printBars = [Int: PrintedMeasure]()
+    @State private var preparing = false
     @State private var music: Timeline?
     @State private var beat = 0.0
     @State private var speed = 1.0
@@ -44,32 +48,41 @@ struct PieceView: View {
             if let music {
                 if !full {
                     Picker("Ansicht", selection: $mode) {
-                        ForEach(DisplayMode.allCases.filter { $0 != .pdf || piece.pdf != nil }) { item in
+                        ForEach(DisplayMode.allCases) { item in
                             Text(item.rawValue).tag(item)
                         }
                     }.pickerStyle(.segmented).padding(10)
                 }
                 if mode == .roll {
                     FallingNotes(music: music, beat: beat)
-                } else if mode == .pdf, let url = piece.pdf {
-                    PDFPages(url: url)
+                } else if mode == .page, let url = piece.pdf {
+                    PDFPages(url: url).simultaneousGesture(TapGesture().onEnded { if full { controls.toggle() } })
                 } else {
-                    GeometryReader { geo in
-                        Staves(music: music, beat: beat, mode: mode)
-                            .contentShape(Rectangle())
-                            .onTapGesture { if full { controls.toggle() } }
-                            .gesture(DragGesture(minimumDistance: 45).onEnded { drag in
-                                let dx = drag.translation.width
-                                guard abs(dx) > abs(drag.translation.height) else { return }
-                                let page = PaperLayout(geo.size, mode).duration
-                                let target = (floor(beat / page) + (dx < 0 ? 1 : -1)) * page
-                                if target < music.length {
-                                    pause()
-                                    beat = max(0, target)
+                    let window = MeasureWindow(music, beat, mode.count)
+                    let indices = window.index..<min(window.index + mode.count, music.bars.count)
+                    let originals = indices.compactMap { printBars[$0] }
+                    Group {
+                        if originals.count == indices.count {
+                            OriginalStrip(measures: originals, beat: beat)
+                        } else {
+                            Staves(music: music, beat: beat, mode: mode)
+                                .overlay(alignment: .bottomLeading) {
+                                    if piece.pdf != nil {
+                                        Text(preparing ? "Original wird vorbereitet …" : "Digitale Ansicht · Taktpositionen unsicher")
+                                            .font(.caption).padding(5).background(.regularMaterial)
+                                    }
                                 }
-                            })
+                        }
                     }
-                        .accessibilityLabel("Digitale Klaviernoten")
+                    .contentShape(Rectangle())
+                    .onTapGesture { if full { controls.toggle() } }
+                    .gesture(DragGesture(minimumDistance: 45).onEnded { drag in
+                        let dx = drag.translation.width
+                        guard abs(dx) > abs(drag.translation.height) else { return }
+                        pause()
+                        beat = window.adjacent(dx < 0)
+                    })
+                    .accessibilityLabel("Takt \(window.index + 1) bis \(indices.upperBound)")
                 }
                 if mode == .roll || (showKeys && !full) {
                     PianoKeys(low: music.low, high: music.high, colors: colors)
@@ -77,7 +90,7 @@ struct PieceView: View {
                 }
                 if !full { transport(music) }
             } else if let url = piece.pdf {
-                PDFPages(url: url)
+                PDFPages(url: url).simultaneousGesture(TapGesture().onEnded { if full { controls.toggle() } })
             } else {
                 ContentUnavailableView("Keine spielbaren Noten", systemImage: "music.note")
             }
@@ -94,7 +107,15 @@ struct PieceView: View {
         .navigationTitle(piece.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { expandButton }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if music != nil && mode != .roll {
+                    Button { showKeys.toggle() } label: {
+                        Label(showKeys ? "Klaviatur einklappen" : "Klaviatur ausklappen",
+                              systemImage: showKeys ? "keyboard.chevron.compact.down" : "pianokeys")
+                    }
+                }
+                expandButton
+            }
         }
         .toolbar(full ? .hidden : .visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
@@ -105,8 +126,15 @@ struct PieceView: View {
                 let timeline = Timeline(score)
                 if timeline.length > 0 { music = timeline }
             }
-            mode = initial == .pdf && piece.pdf == nil ? .page : initial
+            mode = initial
             speed = initialSpeed
+        }
+        .task(id: music != nil) {
+            guard let url = piece.pdf, let music, printBars.isEmpty else { return }
+            preparing = true
+            let worker = Task.detached(priority: .userInitiated) { PrintedScore.load(url, music) }
+            printBars = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+            preparing = false
         }
         .onChange(of: mode) { controls = true }
         .onDisappear { pause() }

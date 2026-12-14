@@ -23,6 +23,8 @@ struct Cover: View {
 struct LibraryView: View {
     @ObservedObject var midi: Midi
     @State private var pieces: [Piece] = []
+    @EnvironmentObject private var cloud: ScanService
+    @State private var scan = false
     @State private var importing = false
     @State private var search = ""
     @State private var errors = ""
@@ -55,7 +57,7 @@ struct LibraryView: View {
                     ContentUnavailableView {
                         Label(pieces.isEmpty ? "Dein erstes Stück" : "Keine Treffer", systemImage: "music.quarternote.3")
                     } description: {
-                        Text(pieces.isEmpty ? "Importiere MIDI, PDF oder Notendaten. Mit „Einlesen“ kannst du Papiernoten scannen." : "Ändere die Suche oder den Filter.")
+                        Text(pieces.isEmpty ? "Importiere MIDI, PDF oder Notendaten. Über + kannst du Papiernoten scannen." : "Ändere die Suche oder den Filter.")
                     } actions: {
                         Button("Dateien importieren") { importing = true }.buttonStyle(.borderedProminent)
                     }
@@ -76,14 +78,24 @@ struct LibraryView: View {
                         }
                     }
                 }
-                .padding(24)
+                .padding(24).padding(.bottom, 76)
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Bibliothek")
             .searchable(text: $search, prompt: "Stücke suchen")
-            .toolbar {
-                Button { importing = true } label: { Label("Importieren", systemImage: "plus") }
+            .overlay(alignment: .bottomTrailing) {
+                Menu {
+                    Button("Noten einlesen · Kamera oder PDF", systemImage: "doc.viewfinder") { scan = true }
+                    Button("MIDI, PDF oder JSON importieren", systemImage: "folder") { importing = true }
+                } label: {
+                    Image(systemName: "plus").font(.title2.bold()).foregroundStyle(.white)
+                        .frame(width: 60, height: 60).background(.tint, in: Circle())
+                        .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
+                }
+                .accessibilityLabel("Stück hinzufügen")
+                .padding(24)
             }
+            .sheet(isPresented: $scan, onDismiss: reload) { ScanView().presentationDetents([.medium, .large]) }
             .fileImporter(isPresented: $importing, allowedContentTypes: types, allowsMultipleSelection: true) { result in
                 if case .success(let urls) = result {
                     for url in urls {
@@ -98,6 +110,7 @@ struct LibraryView: View {
             Button("OK") { errors = "" }
         } message: { Text(errors) }
         .onAppear { reload() }
+        .onChange(of: cloud.revision) { reload() }
         .onChange(of: phase) { reload() }
     }
 
