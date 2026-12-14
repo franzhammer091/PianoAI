@@ -11,7 +11,8 @@ struct Cover: View {
                 Image(uiImage: page.thumbnail(of: CGSize(width: 400, height: 560), for: .mediaBox))
                     .resizable().scaledToFit()
             } else {
-                Image(systemName: "music.note.list").font(.system(size: 50)).foregroundStyle(.gray)
+                LinearGradient(colors: [.indigo, .purple.opacity(0.85), .black], startPoint: .topLeading, endPoint: .bottomTrailing)
+                Image(systemName: "pianokeys").font(.system(size: 60)).foregroundStyle(.white)
             }
         }
         .aspectRatio(0.72, contentMode: .fit)
@@ -23,24 +24,51 @@ struct LibraryView: View {
     @ObservedObject var midi: Midi
     @State private var pieces: [Piece] = []
     @State private var importing = false
+    @State private var search = ""
+    @State private var errors = ""
+    @State private var digital = false
+    private var filtered: [Piece] {
+        pieces.filter { (!digital || $0.json != nil) && (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)) }
+    }
+    private var types: [UTType] {
+        [.pdf, .json] + ["mid", "midi"].compactMap { UTType(filenameExtension: $0) }
+    }
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                if pieces.isEmpty {
-                    Text("Noch keine Stücke. Tippe oben auf + und wähle PDF und .score.json.")
-                        .foregroundStyle(.secondary).padding(60)
+                HStack {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("PIANO AI").tracking(3).font(.caption.bold()).foregroundStyle(.tint)
+                        Text("\(pieces.count) Stücke · \(pieces.filter { $0.json != nil }.count) spielbar")
+                            .font(.headline)
+                    }
+                    Spacer()
+                    Picker("Filter", selection: $digital) {
+                        Text("Alle").tag(false)
+                        Text("Spielbar").tag(true)
+                    }.pickerStyle(.segmented).frame(maxWidth: 200)
+                }
+                .padding().background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18)).padding(.horizontal, 24)
+                if filtered.isEmpty {
+                    ContentUnavailableView {
+                        Label(pieces.isEmpty ? "Dein erstes Stück" : "Keine Treffer", systemImage: "music.quarternote.3")
+                    } description: {
+                        Text(pieces.isEmpty ? "Importiere MIDI, PDF oder Notendaten. Mit „Einlesen“ kannst du Papiernoten scannen." : "Ändere die Suche oder den Filter.")
+                    } actions: {
+                        Button("Dateien importieren") { importing = true }.buttonStyle(.borderedProminent)
+                    }
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 20)], spacing: 24) {
-                    ForEach(pieces) { piece in
+                    ForEach(filtered) { piece in
                         NavigationLink {
                             PieceView(midi: midi, piece: piece)
                         } label: {
-                            VStack {
-                                Cover(piece: piece)
+                            VStack(alignment: .leading, spacing: 8) {
+                                Cover(piece: piece).shadow(color: .black.opacity(0.14), radius: 8, y: 4)
                                 Text(piece.name).font(.headline).lineLimit(1).foregroundStyle(.primary)
-                                Text(piece.json == nil ? "nur PDF" : "mit Tönen").font(.caption).foregroundStyle(.secondary)
+                                Label(piece.json == nil ? "PDF" : "Digitale Noten", systemImage: piece.json == nil ? "doc" : "waveform").font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         .contextMenu {
@@ -50,15 +78,25 @@ struct LibraryView: View {
                 }
                 .padding(24)
             }
-            .navigationTitle("Meine Bibliothek")
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("Bibliothek")
+            .searchable(text: $search, prompt: "Stücke suchen")
             .toolbar {
-                Button { importing = true } label: { Image(systemName: "plus") }
+                Button { importing = true } label: { Label("Importieren", systemImage: "plus") }
             }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf, .json], allowsMultipleSelection: true) { result in
-                if case .success(let urls) = result { urls.forEach { Store.add($0) } }
+            .fileImporter(isPresented: $importing, allowedContentTypes: types, allowsMultipleSelection: true) { result in
+                if case .success(let urls) = result {
+                    for url in urls {
+                        do { try Store.importFile(url) }
+                        catch { errors += url.lastPathComponent + " · " + error.localizedDescription + "\n" }
+                    }
+                }
                 reload()
             }
         }
+        .alert("Import fehlgeschlagen", isPresented: Binding(get: { !errors.isEmpty }, set: { if !$0 { errors = "" } })) {
+            Button("OK") { errors = "" }
+        } message: { Text(errors) }
         .onAppear { reload() }
         .onChange(of: phase) { reload() }
     }

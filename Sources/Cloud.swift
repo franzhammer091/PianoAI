@@ -29,6 +29,7 @@ struct ScanView: View {
     @AppStorage("jobs") private var jobs: String = ""   // Zeilen: Auftrag|Name
     @State private var token: String = Secret.load()
     @State private var tempo: String = "80"
+    @State private var connectionOpen = Secret.load().isEmpty
     @State private var scanning = false
     @State private var picking = false
     @State private var status: String = ""
@@ -36,9 +37,15 @@ struct ScanView: View {
 
     var body: some View {
         Form {
-            Section("Verbindung (einmalig)") {
-                TextField("GitHub-Benutzername", text: $owner).autocorrectionDisabled().textInputAutocapitalization(.never)
-                SecureField("Schlüssel (Token)", text: $token).onChange(of: token) { Secret.save(token) }
+            Section {
+                DisclosureGroup("GitHub-Verbindung", isExpanded: $connectionOpen) {
+                    TextField("GitHub-Benutzername", text: $owner).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    SecureField("Schlüssel (Token)", text: $token).onChange(of: token) { Secret.save(token) }
+                }
+                if owner.isEmpty || token.isEmpty {
+                    Label("Verbinde zuerst dein PianoScan-Repository.", systemImage: "link")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             }
             Section("Neue Noten") {
                 HStack { Text("Tempo laut Notenblatt"); TextField("80", text: $tempo).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
@@ -50,10 +57,10 @@ struct ScanView: View {
                 .disabled(owner.isEmpty || token.isEmpty)
                 Text("Du kannst mehrere Seiten aufnehmen. Beim Speichern wird die PDF in deiner Bibliothek abgelegt und an dein GitHub-Repository PianoScan gesendet.")
                     .font(.footnote).foregroundStyle(.secondary)
-                Button("PDF wählen und einlesen") { picking = true }.disabled(owner.isEmpty || token.isEmpty)
+                Button("PDF wählen und einlesen", systemImage: "doc.badge.plus") { picking = true }.disabled(owner.isEmpty || token.isEmpty)
             }
             Section("Status") {
-                Text(status.isEmpty ? "Bereit." : status)
+                Label(status.isEmpty ? "Bereit." : status, systemImage: jobs.isEmpty ? "info.circle" : "clock")
                 ForEach(jobs.split(separator: "\n").map(String.init), id: \.self) { line in
                     Label(String(line.split(separator: "|").last ?? ""), systemImage: "hourglass")
                 }

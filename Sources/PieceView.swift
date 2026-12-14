@@ -16,82 +16,170 @@ struct PDFPages: UIViewRepresentable {
 struct PieceView: View {
     @ObservedObject var midi: Midi
     let piece: Piece
-    @State private var score: Score?
-    @State private var beat: Double = 0
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("mode") private var initial = DisplayMode.page
+    @AppStorage("speed") private var initialSpeed = 1.0
+    @AppStorage("keys") private var showKeys = true
+    @AppStorage("sound") private var sound = true
+    @State private var mode = DisplayMode.page
+    @State private var music: Timeline?
+    @State private var beat = 0.0
+    @State private var speed = 1.0
     @State private var playing = false
-    @State private var speed: Double = 1
-    @State private var active: Set<Int> = []
+    @State private var controls = true
+    @State private var full = false
+    @State private var active = [Int: Double]()
     @State private var last = Date()
-    private let clock = Timer.publish(every: 0.02, on: .main, in: .common).autoconnect()
-
-    private var range: (low: Int, high: Int) {
-        let pitches: [Int] = score?.notes.map { $0.pitch } ?? []
-        let low: Int = (pitches.min() ?? 48) / 12 * 12
-        let high: Int = (pitches.max() ?? 83) / 12 * 12 + 11
-        return (low, high)
-    }
+    private let clock = Timer.publish(every: 1.0 / 40, on: .main, in: .common).autoconnect()
 
     private var colors: [Int: UIColor] {
-        var result: [Int: UIColor] = [:]
-        for pitch in active { result[pitch] = .systemBlue }
-        for pitch in midi.held { result[pitch] = active.contains(pitch) ? .systemGreen : .systemRed }
+        var result = [Int: UIColor]()
+        for pitch in active.keys { result[pitch] = .systemBlue }
+        for pitch in midi.held { result[pitch] = active[pitch] != nil ? .systemGreen : .systemRed }
         return result
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            if let url = piece.pdf {
+        VStack(spacing: 0) {
+            if let music {
+                if !full {
+                    Picker("Ansicht", selection: $mode) {
+                        ForEach(DisplayMode.allCases.filter { $0 != .pdf || piece.pdf != nil }) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }.pickerStyle(.segmented).padding(10)
+                }
+                if mode == .roll {
+                    FallingNotes(music: music, beat: beat)
+                } else if mode == .pdf, let url = piece.pdf {
+                    PDFPages(url: url)
+                } else {
+                    GeometryReader { geo in
+                        Staves(music: music, beat: beat, mode: mode)
+                            .contentShape(Rectangle())
+                            .onTapGesture { if full { controls.toggle() } }
+                            .gesture(DragGesture(minimumDistance: 45).onEnded { drag in
+                                let dx = drag.translation.width
+                                guard abs(dx) > abs(drag.translation.height) else { return }
+                                let page = PaperLayout(geo.size, mode).duration
+                                let target = (floor(beat / page) + (dx < 0 ? 1 : -1)) * page
+                                if target < music.length {
+                                    pause()
+                                    beat = max(0, target)
+                                }
+                            })
+                    }
+                        .accessibilityLabel("Digitale Klaviernoten")
+                }
+                if mode == .roll || (showKeys && !full) {
+                    PianoKeys(low: music.low, high: music.high, colors: colors)
+                        .frame(height: full ? 92 : 126)
+                }
+                if !full { transport(music) }
+            } else if let url = piece.pdf {
                 PDFPages(url: url)
             } else {
-                Spacer()
-                Text("Für dieses Stück ist keine PDF gespeichert.").foregroundStyle(.secondary)
-                Spacer()
+                ContentUnavailableView("Keine spielbaren Noten", systemImage: "music.note")
             }
-            if score != nil {
-                HStack(spacing: 16) {
-                    Button { toggle() } label: { Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 30) }
-                        .buttonStyle(.borderedProminent)
-                    Button { stop() } label: { Image(systemName: "stop.fill") }.buttonStyle(.bordered)
-                    Slider(value: $speed, in: 0.3...1.5)
-                    Text("\(Int(speed * 100)) %").monospacedDigit().frame(width: 60)
-                }
-                .padding(.horizontal)
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .overlay(alignment: .topTrailing) {
+            if full && controls {
+                HStack {
+                    if music != nil { playButton }
+                    expandButton
+                }.padding(6).background(.regularMaterial, in: Capsule()).padding(8)
             }
-            PianoKeys(low: range.low, high: range.high, colors: colors).frame(height: 180)
         }
         .navigationTitle(piece.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { expandButton }
+        }
+        .toolbar(full ? .hidden : .visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
-        .onAppear { score = piece.score() }
-        .onDisappear { stop() }
-        .onReceive(clock) { now in tick(now) }
+        .statusBarHidden(full)
+        .onAppear {
+            _ = Synth.shared
+            if let score = piece.score() {
+                let timeline = Timeline(score)
+                if timeline.length > 0 { music = timeline }
+            }
+            mode = initial == .pdf && piece.pdf == nil ? .page : initial
+            speed = initialSpeed
+        }
+        .onChange(of: mode) { controls = true }
+        .onDisappear { pause() }
+        .onChange(of: phase) { if phase != .active { pause() } }
+        .onReceive(clock) { tick($0) }
     }
 
-    private func toggle() {
-        playing.toggle()
-        last = Date()
-        if !playing { silence() }
+    private var expandButton: some View {
+        Button { controls = true; full.toggle() } label: {
+            Image(systemName: full ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                .frame(width: 40, height: 40)
+        }.accessibilityLabel(full ? "Vollbild verlassen" : "Vollbild")
+    }
+
+    private var playButton: some View {
+        Button {
+            if playing { pause() }
+            else {
+                if beat >= (music?.length ?? 0) { beat = 0 }
+                last = Date()
+                playing = true
+                tick(last)
+            }
+        } label: {
+            Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 24, height: 28)
+        }.buttonStyle(.borderedProminent).buttonBorderShape(.circle)
+            .accessibilityLabel(playing ? "Pause" : "Abspielen")
+    }
+
+    private func transport(_ music: Timeline) -> some View {
+        HStack(spacing: 16) {
+            Button { pause(); beat = 0 } label: { Image(systemName: "backward.end.fill") }
+                .accessibilityLabel("Zum Anfang")
+            playButton
+            Slider(value: Binding(get: { beat }, set: { value in
+                silence()
+                beat = value
+                last = Date()
+            }), in: 0...music.length)
+            Menu {
+                ForEach([30, 50, 65, 75, 85, 100, 110, 125, 150], id: \.self) { value in
+                    Button("\(value) %") { speed = Double(value) / 100 }
+                }
+            } label: {
+                Label("\(Int((speed * 100).rounded())) %", systemImage: "metronome").monospacedDigit()
+            }
+        }.padding(.horizontal, 22).padding(.vertical, 10).background(.regularMaterial)
     }
 
     private func silence() {
-        active.forEach { Synth.shared.off($0) }
-        active = []
+        if sound { active.keys.forEach { Synth.shared.off($0) } }
+        active = [:]
     }
 
-    private func stop() {
+    private func pause() {
         playing = false
-        beat = 0
         silence()
     }
 
     private func tick(_ now: Date) {
-        guard playing, let score = score else { return }
-        beat += now.timeIntervalSince(last) * score.tempo_bpm * speed / 60
+        guard playing, let music else { return }
+        beat = music.advance(beat, seconds: max(0, now.timeIntervalSince(last)) * speed)
         last = now
-        let sounding = Set(score.notes.filter { $0.begin <= beat && beat < $0.end - 0.05 }.map { $0.pitch })
-        for pitch in active.subtracting(sounding) { Synth.shared.off(pitch) }
-        for pitch in sounding.subtracting(active) { Synth.shared.on(pitch) }
-        active = sounding
-        if beat > (score.notes.map { $0.end }.max() ?? 0) { stop() }
+        if beat >= music.length { pause(); return }
+        var next = [Int: Double]()
+        for tone in music.tones {
+            if tone.start > beat { break }
+            if beat < tone.end { next[tone.pitch] = tone.start }
+        }
+        if sound {
+            for pitch in active.keys where next[pitch] == nil { Synth.shared.off(pitch) }
+            for (pitch, start) in next where active[pitch] != start { Synth.shared.on(pitch) }
+        }
+        active = next
     }
 }

@@ -1,24 +1,5 @@
 import Foundation
 
-struct Note: Decodable {
-    let pitch: Int
-    let start: String
-    let duration: String
-    var begin: Double { Note.value(start) }
-    var end: Double { Note.value(start) + Note.value(duration) }
-
-    static func value(_ text: String) -> Double {
-        let parts: [Double] = text.split(separator: "/").compactMap { Double($0) }
-        if parts.count == 2 && parts[1] != 0 { return parts[0] / parts[1] }
-        return parts.first ?? 0
-    }
-}
-
-struct Score: Decodable {
-    let tempo_bpm: Double
-    let notes: [Note]
-}
-
 /// Ein Stück: PDF und/oder erkannte Noten mit gleichem Dateinamen.
 struct Piece: Identifiable {
     let name: String
@@ -65,6 +46,34 @@ enum Store {
         for url in [piece.pdf, piece.json].compactMap({ $0 }) {
             let target: URL = bin.appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
             try? FileManager.default.moveItem(at: url, to: target)
+        }
+    }
+}
+
+extension Store {
+    static func importFile(_ url: URL) throws {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: url)
+        switch url.pathExtension.lowercased() {
+        case "mid", "midi":
+            var reader = MIDIFile(data)
+            let score = try reader.decode()
+            let base = url.deletingPathExtension().lastPathComponent
+            var name = base
+            var index = 1
+            while FileManager.default.fileExists(atPath: folder.appendingPathComponent(name + ".score.json").path) {
+                index += 1
+                name = "\(base) (\(index))"
+            }
+            try JSONEncoder().encode(score).write(to: folder.appendingPathComponent(name + ".score.json"), options: .atomic)
+        case "json":
+            _ = try JSONDecoder().decode(Score.self, from: data)
+            let name = url.lastPathComponent.hasSuffix(".score.json") ? url.lastPathComponent :
+                url.deletingPathExtension().lastPathComponent + ".score.json"
+            try data.write(to: folder.appendingPathComponent(name), options: .atomic)
+        default:
+            try data.write(to: folder.appendingPathComponent(url.lastPathComponent), options: .atomic)
         }
     }
 }

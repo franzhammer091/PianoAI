@@ -269,14 +269,31 @@ struct FreePlayView: View {
     }
 
     var body: some View {
-        VStack(spacing: 20) {
-            Text("Klavier").font(.largeTitle.bold())
-            Label(midi.devices.first ?? "Kein MIDI-Klavier", systemImage: "cable.connector")
-                .foregroundStyle(midi.devices.isEmpty ? Color.secondary : Color.green)
-            Stepper("Oktave \(octave)", value: $octave, in: 1...5).frame(width: 240)
-            Spacer()
-            PianoKeys(low: (octave + 1) * 12, high: (octave + 3) * 12 + 11, colors: colors).frame(height: 300)
+        NavigationStack {
+            VStack(spacing: 22) {
+                HStack {
+                    Label(midi.devices.first ?? "Bildschirmklavier", systemImage: midi.devices.isEmpty ? "pianokeys" : "cable.connector")
+                        .font(.headline)
+                    Spacer()
+                    Stepper("Oktave \(octave)", value: $octave, in: 1...5).frame(maxWidth: 216)
+                }
+                .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                Spacer()
+                VStack(spacing: 12) {
+                    Text("MIDI-EINGANG").tracking(3).font(.caption.bold()).foregroundStyle(.secondary)
+                    Text(midi.held.isEmpty ? "—" : midi.held.sorted().map(Midi.name).joined(separator: "  "))
+                        .font(.system(size: 52, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.tint).lineLimit(1).minimumScaleFactor(0.35)
+                }
+                Spacer()
+                PianoKeys(low: (octave + 1) * 12, high: (octave + 3) * 12 + 11, colors: colors)
+                    .frame(minHeight: 125, maxHeight: 320)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .shadow(color: .black.opacity(0.22), radius: 16, y: 8)
+            }
+            .padding(24)
+            .background(LinearGradient(colors: [.accentColor.opacity(0.14), Color(uiColor: .systemGroupedBackground)], startPoint: .top, endPoint: .bottom))
+            .navigationTitle("Freies Spiel")
         }
-        .padding()
     }
 }
