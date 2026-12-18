@@ -310,13 +310,7 @@ struct PieceView: View {
             if beat < tone.end { next[tone.pitch] = tone.start }
         }
         if sound {
-            if practice {
-            for pitch in lesson?.target ?? [] { result[pitch] = .systemBlue }
-            for pitch in lesson?.accepted ?? [] { result[pitch] = .systemGreen }
-            for (pitch, correct) in feedback { result[pitch] = correct ? .systemGreen : .systemRed }
-            return result
-        }
-        for pitch in active.keys where next[pitch] == nil { Synth.shared.off(pitch) }
+            for pitch in active.keys where next[pitch] == nil { Synth.shared.off(pitch) }
             for (pitch, start) in next where active[pitch] != start { Synth.shared.on(pitch) }
         }
         active = next
