@@ -101,7 +101,7 @@ struct PieceView: View {
                 }
                 if practice && !full { progress }
                 if practice || mode == .roll || (showKeys && !full) {
-                    PianoKeys(low: music.low, high: music.high, colors: colors) { pitch, down in
+                    PianoKeys(midi: midi, low: music.low, high: music.high, colors: colors) { pitch, down in
                         if down { press(pitch) } else { feedback[pitch] = nil }
                     }
                         .frame(height: full ? 92 : 126)
@@ -229,7 +229,7 @@ struct PieceView: View {
     }
 
     private func silence() {
-        if sound { active.keys.forEach { Synth.shared.off($0) } }
+        active.keys.forEach { midi.play($0, down: false) }
         active = [:]
     }
 
@@ -310,8 +310,8 @@ struct PieceView: View {
             if beat < tone.end { next[tone.pitch] = tone.start }
         }
         if sound {
-            for pitch in active.keys where next[pitch] == nil { Synth.shared.off(pitch) }
-            for (pitch, start) in next where active[pitch] != start { Synth.shared.on(pitch) }
+            for pitch in active.keys where next[pitch] == nil { midi.play(pitch, down: false) }
+            for (pitch, start) in next where active[pitch] != start { midi.play(pitch, down: true) }
         }
         active = next
     }

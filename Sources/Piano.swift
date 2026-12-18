@@ -188,6 +188,15 @@ final class Synth {
 
 /// Klaviatur mit echtem Mehrfinger-Spiel.
 final class KeysView: UIView {
+    weak var midi: Midi?
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow == nil {
+            for pitch in Set(touched.values) { midi?.play(pitch, down: false, owner: .keyboard) }
+            touched.removeAll()
+        }
+        super.willMove(toWindow: newWindow)
+    }
     var onTouch: ((Int, Bool) -> Void)?
     var low = 48, high = 83
     var colors: [Int: UIColor] = [:]
@@ -238,9 +247,15 @@ final class KeysView: UIView {
             let old: Int? = touched[touch]
             let new: Int? = ended ? nil : pitch(at: touch.location(in: self))
             if old == new { continue }
-            if let o = old { Synth.shared.off(o); onTouch?(o, false) }
-            if let n = new { Synth.shared.on(n); onTouch?(n, true) }
             touched[touch] = new
+            if let o = old, !touched.values.contains(o) {
+                midi?.play(o, down: false, owner: .keyboard)
+                onTouch?(o, false)
+            }
+            if let n = new {
+                midi?.play(n, down: true, owner: .keyboard)
+                onTouch?(n, true)
+            }
         }
         setNeedsDisplay()
     }
@@ -252,6 +267,7 @@ final class KeysView: UIView {
 }
 
 struct PianoKeys: UIViewRepresentable {
+    let midi: Midi
     var low: Int
     var high: Int
     var colors: [Int: UIColor] = [:]
@@ -268,6 +284,7 @@ struct PianoKeys: UIViewRepresentable {
     }
 
     func updateUIView(_ view: KeysView, context: Context) {
+        view.midi = midi
         view.onTouch = onTouch
         view.low = low
         view.high = high
@@ -304,7 +321,7 @@ struct FreePlayView: View {
                         .foregroundStyle(.tint).lineLimit(1).minimumScaleFactor(0.35)
                 }
                 Spacer()
-                PianoKeys(low: (octave + 1) * 12, high: (octave + 3) * 12 + 11, colors: colors)
+                PianoKeys(midi: midi, low: (octave + 1) * 12, high: (octave + 3) * 12 + 11, colors: colors)
                     .frame(minHeight: 125, maxHeight: 320)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                     .shadow(color: .black.opacity(0.22), radius: 16, y: 8)

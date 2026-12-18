@@ -15,6 +15,7 @@ enum DisplayMode: String, CaseIterable, Identifiable {
 }
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var phase
     @StateObject private var cloud = ScanService()
     @StateObject private var midi = Midi()
     @AppStorage("light") private var light = false
@@ -30,6 +31,7 @@ struct ContentView: View {
                 .tabItem { Label("Einstellungen", systemImage: "gearshape") }
         }
         .environmentObject(cloud)
+        .onChange(of: phase) { if phase == .active { midi.connect() } else { midi.silence() } }
         .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
             if let message = cloud.banner {
                 HStack(spacing: 10) {
@@ -77,6 +79,24 @@ struct Preferences: View {
                     Toggle("Klaviatur unter der Partitur", isOn: $keys)
                     Toggle("Tonnamen bei fallenden Noten", isOn: $labels)
                 }
+                Section("Tonausgabe") {
+                    Picker("Ausgabe", selection: $midi.preference) {
+                        Text("Automatisch").tag("auto")
+                        Text("iPad").tag("ipad")
+                        ForEach(midi.outputs) { output in Text(output.name).tag(output.id) }
+                        if !["auto", "ipad"].contains(midi.preference) && midi.destination == nil {
+                            Text("Gerät getrennt").tag(midi.preference)
+                        }
+                    }
+                    LabeledContent("Aktiv", value: midi.destination?.name ?? "iPad")
+                    Button("Testton spielen", systemImage: "speaker.wave.2") { midi.testOutput() }
+                    if let error = midi.outputError {
+                        Text(error).foregroundStyle(.red)
+                    } else if midi.destination == nil && midi.preference != "ipad" {
+                        Text("Kein passender Ausgang. Verbinde dein Klavier per USB-MIDI oder Bluetooth-MIDI. Bis dahin spielt das iPad.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 Section("Üben") {
                     Toggle("Klavierklang bei Wiedergabe", isOn: $sound)
                     Stepper("Starttempo · \(Int((speed * 100).rounded())) %", value: $speed, in: 0.3...1.5, step: 0.05)
@@ -88,7 +108,7 @@ struct Preferences: View {
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
                     SecureField("Schlüssel (Token)", text: $cloud.token)
                 }
-                Section("Piano AI · 1.2") {
+                Section("Piano AI · 1.2.1") {
                     Text("MIDI-Dateien bleiben auf diesem iPad. Für die Erkennung werden Scans und PDFs aus „Noten einlesen“ an dein PianoScan-Repository gesendet.")
                     Text("Notenschrift Bravura · Steinberg Media Technologies · SIL Open Font License 1.1")
                         .font(.footnote).foregroundStyle(.secondary)
