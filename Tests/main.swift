@@ -43,3 +43,43 @@ var waltz = MIDIFile(Data(single + track([0,255,88,4,3,2,24,8,0,144,60,90,134,0,
 let waltzScore = try waltz.decode()
 precondition(Timeline(waltzScore).bars == [0,3,6])
 print("Pickup, partial page and MIDI 3/4 checks passed")
+
+let drills = Timeline(Score(tempo_bpm: 120, notes: [
+    Note(pitch: 48, start: "0", duration: "5"),
+    Note(pitch: 60, start: "0", duration: "1/2"),
+    Note(pitch: 64, start: "0", duration: "1/2"),
+    Note(pitch: 60, start: "1/2", duration: "1/2"),
+    Note(pitch: 67, start: "2", duration: "2"),
+    Note(pitch: 72, start: "6", duration: "1")
+]))
+let options = PracticeOptions(enabled: true, hand: .right, loop: true, last: 2)
+var lesson = Lesson(drills, options, at: 0)
+precondition(lesson.advance(to: 0.2) == 0 && lesson.target == [60,64])
+precondition(lesson.press(48) == false && lesson.press(60) == true)
+precondition(lesson.press(60) == nil && lesson.waiting)
+precondition(lesson.press(64) == true && !lesson.waiting)
+precondition(lesson.advance(to: 1.1) == 0.5 && lesson.waiting)
+precondition(lesson.press(60) == true && lesson.advance(to: 2.2) == 2)
+lesson.seek(4)
+precondition(lesson.advance(to: 5.5) == 5.5 && !lesson.waiting)
+precondition(lesson.advance(to: 7) == 6 && lesson.target == [72])
+let leftOnly = PracticeOptions(enabled: true, hand: .left, first: 1, last: 1)
+var bass = Lesson(drills, leftOnly, at: 0)
+precondition(bass.end == 4 && bass.advance(to: 2) == 0 && bass.target == [48])
+precondition(bass.press(48) == true && bass.advance(to: 5) == 4)
+bass.seek(0)
+precondition(bass.advance(to: 0) == 0 && bass.waiting)
+let rests = drills.rests(in: 0)
+precondition(rests.count == 1 && rests[0].time == 1 && !rests[0].left)
+precondition(drills.rests(in: 1).contains { $0.left && $0.time == 5 })
+precondition(drills.written(in: 0).contains { $0.continues })
+precondition(drills.written(in: 1).contains { $0.carried })
+precondition(drills.written(in: 0).contains { $0.beamNext == 0.5 })
+let history = PracticeRecord(options: options, beat: 2, correct: 3, errors: 1)
+let restored = try JSONDecoder().decode(PracticeRecord.self, from: JSONEncoder().encode(history))
+precondition(restored.accuracy == "75 %" && restored.options.loop && restored.beat == 2)
+print("Chords, repeated notes, selection, loop, rests, ties, beams and progress passed")
+var ending = MIDIFile(Data(single + track([0,144,60,90,96,128,60,0,131,0,176,64,0])))
+let endingScore = try ending.decode()
+let withSilence = Timeline(endingScore)
+precondition(withSilence.length == 5 && withSilence.rests(in: 1).count == 2)

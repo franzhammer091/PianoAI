@@ -20,6 +20,9 @@ struct Note: Codable {
 struct Score: Codable {
     let tempo_bpm: Double
     let notes: [Note]
+    var beats_per_measure: Int? = nil
+    var beat_type: Int? = nil
+    var endBeat: Double? = nil
     var meters: [Meter]? = nil
     var tempos: [Tempo]? = nil
     var measure_starts: [String]? = nil

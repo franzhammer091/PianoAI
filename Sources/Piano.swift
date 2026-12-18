@@ -66,6 +66,13 @@ final class Synth {
     private let lock = NSLock()
     private let engine = AVAudioEngine()
     private let rate: Double = 44100
+    private var clickFrame = 1600
+    func click() {
+        if !engine.isRunning { try? engine.start() }
+        lock.lock()
+        clickFrame = 0
+        lock.unlock()
+    }
     private let maxVoices = 24
 
     private init() {
@@ -113,6 +120,13 @@ final class Synth {
 
         lock.lock()
         defer { lock.unlock() }
+        for frame in 0..<min(frames, 1600 - clickFrame) {
+            let time = Double(clickFrame) / rate
+            let tick = Float(0.18 * sin(2 * Double.pi * 1350 * time) * exp(-130 * time))
+            outLeft[frame] = tick
+            outRight[frame] = tick
+            clickFrame += 1
+        }
         var index = 0
         while index < voices.count {
             var voice = voices[index]
@@ -174,6 +188,7 @@ final class Synth {
 
 /// Klaviatur mit echtem Mehrfinger-Spiel.
 final class KeysView: UIView {
+    var onTouch: ((Int, Bool) -> Void)?
     var low = 48, high = 83
     var colors: [Int: UIColor] = [:]
     private var touched: [UITouch: Int] = [:]
@@ -196,7 +211,7 @@ final class KeysView: UIView {
     override func draw(_ area: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         for key in keys() {
-            let pressed: UIColor? = touched.values.contains(key.pitch) ? .systemPurple : colors[key.pitch]
+            let pressed: UIColor? = colors[key.pitch] ?? (touched.values.contains(key.pitch) ? .systemPurple : nil)
             let top: UIColor = pressed ?? (key.dark ? UIColor(white: 0.22, alpha: 1) : UIColor(white: 0.90, alpha: 1))
             let bottom: UIColor = pressed ?? (key.dark ? UIColor(white: 0.04, alpha: 1) : .white)
             let shape = UIBezierPath(roundedRect: key.rect.insetBy(dx: 1, dy: 0),
@@ -223,8 +238,8 @@ final class KeysView: UIView {
             let old: Int? = touched[touch]
             let new: Int? = ended ? nil : pitch(at: touch.location(in: self))
             if old == new { continue }
-            if let o = old { Synth.shared.off(o) }
-            if let n = new { Synth.shared.on(n) }
+            if let o = old { Synth.shared.off(o); onTouch?(o, false) }
+            if let n = new { Synth.shared.on(n); onTouch?(n, true) }
             touched[touch] = new
         }
         setNeedsDisplay()
@@ -241,6 +256,8 @@ struct PianoKeys: UIViewRepresentable {
     var high: Int
     var colors: [Int: UIColor] = [:]
 
+    var onTouch: ((Int, Bool) -> Void)? = nil
+
     func makeUIView(context: Context) -> KeysView {
         _ = Synth.shared   // Aufnahmen schon vor dem ersten Anschlag laden
         let view = KeysView()
@@ -251,6 +268,7 @@ struct PianoKeys: UIViewRepresentable {
     }
 
     func updateUIView(_ view: KeysView, context: Context) {
+        view.onTouch = onTouch
         view.low = low
         view.high = high
         view.colors = colors

@@ -1,8 +1,10 @@
 import Foundation
 import CoreMIDI
+import Combine
 
 /// Lauscht an allen MIDI-Eingängen und merkt sich die gedrückten Tasten.
 final class Midi: ObservableObject {
+    let presses = PassthroughSubject<Int, Never>()
     @Published var devices: [String] = []
     @Published var held: Set<Int> = []
     @Published var last: String = "Noch keine Taste"
@@ -56,6 +58,7 @@ final class Midi: ObservableObject {
         DispatchQueue.main.async {
             if status == 9 && velocity > 0 {
                 self.held.insert(note)
+                self.presses.send(note)
                 self.last = Midi.name(note)
             } else {
                 self.held.remove(note)
