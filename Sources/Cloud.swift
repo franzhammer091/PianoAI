@@ -25,6 +25,7 @@ enum Secret {
 }
 
 struct ScanView: View {
+    var files: [URL] = []
     @EnvironmentObject private var cloud: ScanService
     @Environment(\.dismiss) private var dismiss
     @State private var tempo = "80"
@@ -37,15 +38,25 @@ struct ScanView: View {
             Form {
                 Section("Neue Noten") {
                     HStack { Text("Tempo laut Notenblatt"); TextField("80", text: $tempo).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
-                    Button {
-                        Task { await openCamera() }
-                    } label: {
-                        Label("Noten mit Kamera scannen", systemImage: "doc.viewfinder")
+                    if files.isEmpty {
+                        Button("Mit Kamera scannen und senden", systemImage: "doc.viewfinder") {
+                            Task { await openCamera() }
+                        }.disabled(!cloud.connected)
+                        Button("PDF auswählen und senden", systemImage: "doc.badge.plus") { picking = true }
+                            .disabled(!cloud.connected)
+                        Text("Die PDF wird in der Bibliothek gespeichert und zur Erkennung an dein GitHub-Repository PianoScan gesendet.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(files, id: \.self) { url in
+                            Label(url.lastPathComponent, systemImage: "doc")
+                        }
+                        Button("An PianoScan senden", systemImage: "icloud.and.arrow.up") {
+                            submit(files)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!cloud.connected)
+                        Button("Nur lokal behalten") { dismiss() }
                     }
-                    .disabled(!cloud.connected)
-                    Text("Du kannst mehrere Seiten aufnehmen. Beim Speichern wird die PDF in deiner Bibliothek abgelegt und an dein GitHub-Repository PianoScan gesendet.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Button("PDF wählen und einlesen", systemImage: "doc.badge.plus") { picking = true }.disabled(!cloud.connected)
                 }
                 if !cloud.connected {
                     Text("Richte zuerst die GitHub-Verbindung unter Einstellungen ein.")
@@ -61,7 +72,7 @@ struct ScanView: View {
                 scanning = false
                 switch result {
                 case .success(let url):
-                    submit(url)
+                    submit([url])
                 case .failure(let error):
                     status = "Scan fehlgeschlagen: " + error.localizedDescription
                 case nil:
@@ -73,15 +84,15 @@ struct ScanView: View {
         .fileImporter(isPresented: $picking, allowedContentTypes: [.pdf]) { result in
             if case .success(let url) = result {
                 do { try Store.importFile(url) } catch { status = error.localizedDescription; return }
-                submit(url)
+                submit([url])
             }
         }
     }
 
-    private func submit(_ url: URL) {
+    private func submit(_ urls: [URL]) {
         let bpm = max(1, min(400, Int(tempo) ?? 80))
         dismiss()
-        Task { await cloud.upload(url, bpm: bpm) }
+        cloud.enqueue(urls, bpm: bpm)
     }
 
     @MainActor
@@ -115,9 +126,31 @@ final class ScanService: ObservableObject {
     @Published private(set) var revision = 0
     private var checking = false
 
-    var connected: Bool {
-        owner.range(of: "^[A-Za-z0-9-]{1,39}$", options: .regularExpression) != nil && !token.isEmpty
+    @Published var failures = [String]()
+    private var queue = [(URL, Int)]()
+    private var sending = false
+    private var client: ScanRequest? { ScanRequest(owner: owner, token: token) }
+    var connected: Bool { client != nil }
+
+    func enqueue(_ urls: [URL], bpm: Int) {
+        for url in urls {
+            let local = Store.folder.appendingPathComponent(url.lastPathComponent)
+            let name = local.deletingPathExtension().lastPathComponent
+            if !pending.contains(name) && !uploading.values.contains(name) && !queue.contains(where: { $0.0 == local }) {
+                queue.append((local, bpm))
+            }
+        }
+        guard !sending else { return }
+        sending = true
+        Task {
+            defer { sending = false }
+            while !queue.isEmpty {
+                let (url, tempo) = queue.removeFirst()
+                await upload(url, bpm: tempo)
+            }
+        }
     }
+
     var pending: [String] {
         jobs.split(separator: "\n").map { String($0.split(separator: "|", maxSplits: 1).last ?? "") }
     }
@@ -127,36 +160,30 @@ final class ScanService: ObservableObject {
         return pending.count == 1 ? "Noten werden erkannt · " + name : "\(pending.count) Stücke werden eingelesen"
     }
 
-    private func request(_ path: String) -> URLRequest {
-        let safe: String = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
-        var r = URLRequest(url: URL(string: "https://api.github.com/repos/\(owner)/PianoScan/contents/\(safe)")!)
-        r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-        r.setValue("application/vnd.github.raw+json", forHTTPHeaderField: "Accept")
-        r.cachePolicy = .reloadIgnoringLocalCacheData
-        return r
-    }
-
-    func upload(_ url: URL, bpm: Int) async {
-        guard connected else { status = "GitHub-Verbindung prüfen."; return }
+    private func upload(_ url: URL, bpm: Int) async {
         revision += 1
-        let name: String = url.deletingPathExtension().lastPathComponent
-        guard let data = try? Data(contentsOf: Store.folder.appendingPathComponent(url.lastPathComponent)) else {
-            status = "PDF konnte nicht gelesen werden."
-            return
+        let name = url.deletingPathExtension().lastPathComponent
+        func fail(_ message: String) {
+            status = name + " · " + message
+            failures.append(status)
         }
+        guard let client else { fail("GitHub-Verbindung prüfen."); return }
+        guard !name.contains("\n") else { fail("Bitte entferne Zeilenumbrüche aus dem Dateinamen."); return }
         let job = UUID().uuidString
         uploading[job] = name
         defer { uploading[job] = nil }
-        var r = request("in/\(job)__\(bpm)__\(name).pdf")
-        r.httpMethod = "PUT"
-        r.httpBody = try? JSONSerialization.data(withJSONObject: ["message": "Neue Noten", "content": data.base64EncodedString()])
-        status = "Wird hochgeladen ..."
-        let code: Int = ((try? await URLSession.shared.data(for: r))?.1 as? HTTPURLResponse)?.statusCode ?? 0
-        if code == 201 {
+        status = "Wird hochgeladen …"
+        do {
+            let data = try Data(contentsOf: url)
+            guard !data.isEmpty else { fail("Die PDF ist leer."); return }
+            let request = try client.upload(job: job, name: name, bpm: bpm, pdf: data)
+            let (_, response) = try await URLSession.shared.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 201 else { fail(ScanRequest.problem(code)); return }
             jobs += (jobs.isEmpty ? "" : "\n") + job + "|" + name
-            status = "Wird eingelesen. Das dauert einige Minuten."
-        } else {
-            status = "Hochladen fehlgeschlagen (Code \(code)). Name und Schlüssel prüfen."
+            status = "PianoScan hat die PDF erhalten. Die Erkennung dauert einige Minuten."
+        } catch {
+            fail(error.localizedDescription)
         }
     }
 
@@ -187,8 +214,14 @@ final class ScanService: ObservableObject {
     }
 
     private func fetch(_ path: String) async -> Data? {
-        guard connected else { return nil }
-        guard let (data, response) = try? await URLSession.shared.data(for: request(path)) else { return nil }
+        guard let client else { return nil }
+        guard let (data, response) = try? await URLSession.shared.data(for: client.request(path)) else {
+            status = "Ergebnis konnte nicht abgerufen werden. Verbindung prüfen."
+            return nil
+        }
+        if let code = (response as? HTTPURLResponse)?.statusCode, code == 401 || code == 403 {
+            status = ScanRequest.problem(code)
+        }
         return (response as? HTTPURLResponse)?.statusCode == 200 ? data : nil
     }
 

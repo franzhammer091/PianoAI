@@ -31,6 +31,11 @@ struct ContentView: View {
                 .tabItem { Label("Einstellungen", systemImage: "gearshape") }
         }
         .environmentObject(cloud)
+        .alert("Upload fehlgeschlagen", isPresented: Binding(get: { !cloud.failures.isEmpty }, set: { if !$0 { cloud.failures.removeAll() } })) {
+            Button("OK") { cloud.failures.removeAll() }
+        } message: {
+            Text(cloud.failures.joined(separator: "\n") + "\nHalte die PDF in der Bibliothek gedrückt und wähle „An PianoScan senden“, um es erneut zu versuchen.")
+        }
         .onChange(of: phase) { if phase == .active { midi.connect() } else { midi.silence() } }
         .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
             if let message = cloud.banner {
@@ -108,7 +113,7 @@ struct Preferences: View {
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
                     SecureField("Schlüssel (Token)", text: $cloud.token)
                 }
-                Section("Piano AI · 1.2.1") {
+                Section("Piano AI · 1.2.2") {
                     Text("MIDI-Dateien bleiben auf diesem iPad. Für die Erkennung werden Scans und PDFs aus „Noten einlesen“ an dein PianoScan-Repository gesendet.")
                     Text("Notenschrift Bravura · Steinberg Media Technologies · SIL Open Font License 1.1")
                         .font(.footnote).foregroundStyle(.secondary)
